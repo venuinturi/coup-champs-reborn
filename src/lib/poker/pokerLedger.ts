@@ -47,6 +47,19 @@ export interface PlayerSettlementSummary {
   isEven: boolean;
 }
 
+export interface AutoBalanceAdjustment {
+  before: number | string | null;
+  beforeNumeric: number;
+  after: number;
+  delta: number;
+}
+
+export interface AutoBalanceSnapshot {
+  appliedAt: number;
+  totalDiff: number;
+  adjustments: Record<string, AutoBalanceAdjustment>;
+}
+
 export interface PokerLedgerSession {
   id: string;
   title: string;
@@ -57,6 +70,7 @@ export interface PokerLedgerSession {
   defaultBuyIn: number; // chips per buy-in (default: 400)
   players: LedgerPlayer[];
   completedTransactionIds: string[];
+  lastAutoBalance?: AutoBalanceSnapshot | null;
   isEnded?: boolean;
   roomCode?: string;
   cloudRoomId?: string;

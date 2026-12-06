@@ -54,6 +54,7 @@ import { sounds } from "@/lib/sounds";
 import { cn } from "@/lib/utils";
 import {
   PokerLedgerSession,
+  AutoBalanceAdjustment,
   DEFAULT_AVATARS,
   createNewPlayer,
   calculateSettlement,
@@ -355,13 +356,24 @@ const PokerLedger = ({
     const targetId = deletingPlayer.id;
     const targetName = deletingPlayer.name;
 
-    setSession((prev) => ({
-      ...prev,
-      players: prev.players.filter((p) => p.id !== targetId),
-      completedTransactionIds: prev.completedTransactionIds.filter(
-        (txId) => !txId.includes(`_${targetId}_`)
-      ),
-    }));
+    setSession((prev) => {
+      let nextAutoBalance = prev.lastAutoBalance;
+      if (nextAutoBalance?.adjustments?.[targetId]) {
+        const { [targetId]: _removed, ...restAdjustments } = nextAutoBalance.adjustments;
+        nextAutoBalance = Object.keys(restAdjustments).length > 0
+          ? { ...nextAutoBalance, adjustments: restAdjustments }
+          : undefined;
+      }
+
+      return {
+        ...prev,
+        players: prev.players.filter((p) => p.id !== targetId),
+        completedTransactionIds: prev.completedTransactionIds.filter(
+          (txId) => !txId.includes(`_${targetId}_`)
+        ),
+        lastAutoBalance: nextAutoBalance,
+      };
+    });
 
     if (rebuyPlayerId === targetId) setRebuyPlayerId(null);
     if (editingPlayer?.id === targetId) setEditingPlayer(null);
@@ -468,7 +480,7 @@ const PokerLedger = ({
     }
   };
 
-  // Auto-balance discrepancy with exact chip balancing and support for negative final chips
+  // Auto-balance discrepancy with exact chip balancing and undo/adjustment tracking
   const handleAutoBalance = () => {
     if (viewerGuard()) return;
     if (settlement.isBalanced || session.players.length === 0) return;
@@ -481,9 +493,9 @@ const PokerLedger = ({
     const baseCents = Math.trunc(totalCents / n);
     let remCents = totalCents - (baseCents * n);
 
-    setSession((prev) => ({
-      ...prev,
-      players: prev.players.map((p) => {
+    setSession((prev) => {
+      const adjustments: Record<string, AutoBalanceAdjustment> = {};
+      const updatedPlayers = prev.players.map((p) => {
         const cur = (p.finalChips !== null && p.finalChips !== "" && !isNaN(Number(p.finalChips)))
           ? Number(p.finalChips)
           : 0;
@@ -497,14 +509,61 @@ const PokerLedger = ({
         }
         const adj = (baseCents + extra) / 100;
         const newFinal = Math.round((cur - adj) * 100) / 100;
+        const delta = Math.round((newFinal - cur) * 100) / 100;
+
+        adjustments[p.id] = {
+          before: p.finalChips,
+          beforeNumeric: cur,
+          after: newFinal,
+          delta,
+        };
+
         return { ...p, finalChips: newFinal };
-      }),
-    }));
+      });
+
+      return {
+        ...prev,
+        players: updatedPlayers,
+        lastAutoBalance: {
+          appliedAt: Date.now(),
+          totalDiff,
+          adjustments,
+        },
+      };
+    });
 
     sounds.notification();
     toast({
       title: "Table Auto-Balanced",
-      description: `Adjusted each player's stack by ~${formatChips(Math.round(Math.abs(totalDiff / n) * 100) / 100)} to match pot. Discrepancy resolved.`,
+      description: `Adjusted each player's stack by ~${formatChips(Math.round(Math.abs(totalDiff / n) * 100) / 100)} to match pot. Click Undo Auto-balance anytime to revert.`,
+    });
+  };
+
+  // Revert the last Auto-balance back to original pre-balance chip counts
+  const handleUndoAutoBalance = () => {
+    if (viewerGuard()) return;
+    if (!session.lastAutoBalance) return;
+
+    setSession((prev) => {
+      const snapshot = prev.lastAutoBalance;
+      if (!snapshot) return prev;
+
+      return {
+        ...prev,
+        players: prev.players.map((p) => {
+          const adj = snapshot.adjustments[p.id];
+          if (!adj) return p;
+          return { ...p, finalChips: adj.before };
+        }),
+        lastAutoBalance: undefined,
+      };
+    });
+
+    sounds.notification();
+    triggerHaptic(20);
+    toast({
+      title: "Auto-Balance Undone ↩️",
+      description: "Restored every player's original chip count from before auto-balance.",
     });
   };
 
@@ -1234,7 +1293,7 @@ const PokerLedger = ({
                           </p>
                           <div>
                             <p className="font-bold">
-                              {settlement.discrepancy > 0 ? "Case 1: Unrecorded Buy-in" : "Case 2: Missing Chips in Hand"}
+                              {settlement.discrepancy > 0 ? "Case: Unrecorded Buy-in" : "Case: Missing Chips in Hand"}
                             </p>
                             <p className="opacity-90">
                               {settlement.discrepancy > 0 ? (
@@ -1252,19 +1311,41 @@ const PokerLedger = ({
                           </div>
                         </div>
                       )}
+                      {session.lastAutoBalance && (
+                        <p className="text-xs opacity-90 pt-0.5">
+                          Auto-balanced {session.lastAutoBalance.totalDiff > 0 ? "+" : ""}
+                          {session.lastAutoBalance.totalDiff.toLocaleString()} chips across{" "}
+                          {Object.keys(session.lastAutoBalance.adjustments).length} players (original stacks shown below).
+                        </p>
+                      )}
                     </div>
                   </div>
                 </div>
 
-                {canEdit && !settlement.isBalanced && session.players.length > 0 && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={handleAutoBalance}
-                    className="w-full sm:w-auto border-amber-500/40 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 text-xs h-8 rounded-xl font-semibold"
-                  >
-                    Auto-balance Difference
-                  </Button>
+                {canEdit && (session.lastAutoBalance || (!settlement.isBalanced && session.players.length > 0)) && (
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
+                    {session.lastAutoBalance && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={handleUndoAutoBalance}
+                        className="w-full sm:w-auto border-emerald-500/40 dark:border-emerald-400/40 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/15 text-xs h-8 rounded-xl font-semibold gap-1.5"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Undo Auto-balance
+                      </Button>
+                    )}
+                    {!settlement.isBalanced && session.players.length > 0 && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={handleAutoBalance}
+                        className="w-full sm:w-auto border-amber-500/40 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 text-xs h-8 rounded-xl font-semibold"
+                      >
+                        Auto-balance Difference
+                      </Button>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
@@ -1290,6 +1371,11 @@ const PokerLedger = ({
                       : 0;
                   const netChips = playerFinalNum - totalPlayerChips;
                   const netRupees = Math.round(netChips * (session.chipRateRupees ?? 0.5) * 100) / 100;
+                  const autoAdj = session.lastAutoBalance?.adjustments?.[player.id];
+                  const autoDeltaRupees = autoAdj
+                    ? Math.round(autoAdj.delta * (session.chipRateRupees ?? 0.5) * 100) / 100
+                    : 0;
+                  const wasManuallyEditedAfterAuto = Boolean(autoAdj && playerFinalNum !== autoAdj.after);
 
                   return (
                     <div
@@ -1339,6 +1425,41 @@ const PokerLedger = ({
                           className="pl-9 bg-muted/40 border-border/50 text-sm font-semibold h-10 disabled:opacity-70 disabled:cursor-not-allowed"
                         />
                       </div>
+
+                      {/* Auto-balance per-player change breakdown */}
+                      {autoAdj && (
+                        <div className="rounded-xl px-2.5 py-1.5 bg-muted/50 border border-border/60 flex items-center justify-between gap-2 text-[11px] flex-wrap">
+                          <span className="text-muted-foreground">
+                            Original:{" "}
+                            <strong className="text-foreground font-mono">
+                              {autoAdj.beforeNumeric.toLocaleString()}
+                            </strong>{" "}
+                            →{" "}
+                            <strong className="text-foreground font-mono">
+                              {autoAdj.after.toLocaleString()}
+                            </strong>
+                            {wasManuallyEditedAfterAuto && (
+                              <span className="ml-1 text-[10px] text-amber-600 dark:text-amber-400">
+                                (edited to {playerFinalNum.toLocaleString()})
+                              </span>
+                            )}
+                          </span>
+                          <span
+                            className={cn(
+                              "font-bold font-mono",
+                              autoAdj.delta > 0
+                                ? "text-emerald-700 dark:text-emerald-400"
+                                : autoAdj.delta < 0
+                                ? "text-red-700 dark:text-red-400"
+                                : "text-muted-foreground"
+                            )}
+                          >
+                            {autoAdj.delta > 0 ? "+" : ""}
+                            {autoAdj.delta.toLocaleString()} chips (
+                            {formatRupees(autoDeltaRupees, { includeSign: true })})
+                          </span>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
