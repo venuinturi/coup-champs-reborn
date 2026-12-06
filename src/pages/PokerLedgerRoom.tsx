@@ -309,10 +309,10 @@ const PokerLedgerRoom = () => {
             size="sm"
             onClick={handleOpenShareDialog}
             className="h-7 px-2 gap-1 text-muted-foreground hover:text-foreground"
-            title="Share room link"
+            title="Share room link (Read-Only or Write Access)"
           >
             <Share2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline text-[11px] font-medium">Share</span>
+            <span className="text-[11px] font-medium">Share</span>
           </Button>
           <Button
             variant="ghost"
@@ -346,7 +346,7 @@ const PokerLedgerRoom = () => {
 
       {/* Share Link Modal with Read-Only vs Write Access choice */}
       <Dialog open={isShareOpen} onOpenChange={setIsShareOpen}>
-        <DialogContent className="sm:max-w-[430px] w-[94vw] rounded-2xl">
+        <DialogContent className="sm:max-w-[430px] w-[94vw] rounded-2xl z-[100]">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-lg">
               <Share2 className="w-5 h-5 text-red-500" />
