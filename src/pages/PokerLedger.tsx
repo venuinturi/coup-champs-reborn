@@ -1104,7 +1104,7 @@ const PokerLedger = ({
                               )}
                             </div>
                             <p className="text-xs text-muted-foreground truncate">
-                              Invested: <strong className="text-foreground">{totalPlayerChips.toLocaleString()} chips</strong>{" "}
+                              Inv.: <strong className="text-foreground">{totalPlayerChips.toLocaleString()} chips</strong>{" "}
                               <span className="text-amber-700 dark:text-amber-400 font-bold">({formatRupees(totalPlayerRupees)})</span>
                             </p>
                           </div>
