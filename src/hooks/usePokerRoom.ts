@@ -14,11 +14,22 @@ const generateRoomCode = (): string => {
   return code;
 };
 
+// Generates an unambiguous secret token for write-access share links
+const generateWriteKey = (): string => {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+  let key = "";
+  for (let i = 0; i < 12; i++) {
+    key += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return key;
+};
+
 export interface PokerRoom {
   id: string;
   room_code: string;
   room_name: string;
   creator_id: string;
+  write_key?: string;
   session_data: PokerLedgerSession;
   status: "active" | "ended";
   created_at: string;
@@ -35,6 +46,7 @@ interface UsePokerRoomReturn {
   createRoom: (roomName: string, initialSession: PokerLedgerSession) => Promise<string | null>;
   joinRoom: (roomCode: string) => Promise<boolean>;
   updateRoomSession: (session: PokerLedgerSession) => Promise<void>;
+  ensureWriteKey: () => Promise<string | null>;
   endRoom: () => Promise<void>;
   leaveRoom: () => void;
 }
@@ -85,6 +97,7 @@ const parseRoomFromRow = (row: any): PokerRoom => {
     room_code: row.room_code,
     room_name: gameState.room_name || row.host_name || "Poker Room",
     creator_id: row.host_id,
+    write_key: typeof gameState.write_key === "string" ? gameState.write_key : undefined,
     session_data: sessionData,
     status: row.status === "finished" || row.status === "ended" ? "ended" : "active",
     created_at: row.created_at,
@@ -99,6 +112,10 @@ export const usePokerRoom = (): UsePokerRoomReturn => {
   const [error, setError] = useState<string | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const channelRef = useRef<RealtimeChannel | null>(null);
+  const tabClientIdRef = useRef<string>(
+    `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+  );
+  const lastLocalPushTimeRef = useRef<number>(0);
 
   // Initialize user id
   useEffect(() => {
@@ -127,17 +144,27 @@ export const usePokerRoom = (): UsePokerRoomReturn => {
     });
 
     channel
-      // 1. Instant sub-millisecond broadcast mirror from host
+      // 1. Instant sub-millisecond broadcast mirror from host or write-access editor
       .on(
         "broadcast",
         { event: "session_sync" },
-        ({ payload }: { payload: PokerLedgerSession }) => {
-          if (payload && payload.players) {
+        ({ payload }: { payload: any }) => {
+          if (!payload) return;
+          // Ignore self-broadcasts if echoed
+          if (payload.senderId && payload.senderId === tabClientIdRef.current) return;
+
+          const incomingSession: PokerLedgerSession | null = payload.session?.players
+            ? payload.session
+            : payload.players
+            ? payload
+            : null;
+
+          if (incomingSession) {
             setRoom((prev) => {
               if (!prev) return prev;
               return {
                 ...prev,
-                session_data: payload,
+                session_data: incomingSession,
                 updated_at: new Date().toISOString(),
               };
             });
@@ -159,6 +186,14 @@ export const usePokerRoom = (): UsePokerRoomReturn => {
             setError("Room has been deleted.");
             setIsConnected(false);
           } else if (payload.new) {
+            const gameState = (payload.new.game_state || {}) as any;
+            // Skip own recent echo so active local typing isn't clobbered by in-flight DB roundtrip
+            if (
+              gameState.last_editor_id === tabClientIdRef.current &&
+              Date.now() - lastLocalPushTimeRef.current < 3000
+            ) {
+              return;
+            }
             setRoom(parseRoomFromRow(payload.new));
           }
         }
@@ -180,11 +215,14 @@ export const usePokerRoom = (): UsePokerRoomReturn => {
     };
   }, []);
 
-  // Periodic polling fallback for viewers (every 3 seconds)
+  // Periodic polling fallback for all participants (every 3 seconds) so two-way edits always stay in sync
   useEffect(() => {
-    if (!room || isCreator) return;
+    if (!room) return;
 
     const interval = setInterval(async () => {
+      // Avoid overwriting very recent local edits while debounce/DB save is in flight
+      if (Date.now() - lastLocalPushTimeRef.current < 2500) return;
+
       try {
         const { data, error: fetchErr } = await supabase
           .from("game_rooms")
@@ -194,10 +232,10 @@ export const usePokerRoom = (): UsePokerRoomReturn => {
 
         if (data && !fetchErr) {
           const fresh = parseRoomFromRow(data);
-          // Only update state if session data actually differs
+          // Only update state if session data or write_key actually differs
           const freshStr = JSON.stringify(fresh.session_data);
           const currentStr = JSON.stringify(room.session_data);
-          if (freshStr !== currentStr) {
+          if (freshStr !== currentStr || fresh.write_key !== room.write_key) {
             setRoom(fresh);
           }
         }
@@ -207,7 +245,7 @@ export const usePokerRoom = (): UsePokerRoomReturn => {
     }, 3000);
 
     return () => clearInterval(interval);
-  }, [room?.room_code, isCreator, room?.session_data]);
+  }, [room?.room_code, room?.session_data, room?.write_key]);
 
   // Create a new room
   const createRoom = useCallback(
@@ -221,6 +259,7 @@ export const usePokerRoom = (): UsePokerRoomReturn => {
 
         // Try creating with a new room code (retry up to 3 times on duplicate)
         let roomCode = generateRoomCode();
+        const writeKey = generateWriteKey();
         let insertedData: any = null;
 
         for (let attempt = 0; attempt < 3; attempt++) {
@@ -236,6 +275,7 @@ export const usePokerRoom = (): UsePokerRoomReturn => {
                 type: "poker_ledger",
                 room_name: roomName.trim(),
                 session_data: initialSession,
+                write_key: writeKey,
               } as any,
             })
             .select()
@@ -308,7 +348,7 @@ export const usePokerRoom = (): UsePokerRoomReturn => {
         setRoom(foundRoom);
         subscribeToRoom(normalizedCode);
 
-        // Register viewer in room_players
+        // Register participant in room_players so RLS permits updates if they have write access
         const uid = await getOrCreateUserId();
         await ensureRoomPlayer(foundRoom.id, uid, "Viewer", false);
 
@@ -324,18 +364,70 @@ export const usePokerRoom = (): UsePokerRoomReturn => {
     [subscribeToRoom]
   );
 
-  // Update the session data in the room (creator only)
+  // Ensure a room has a write_key (lazily creates one for legacy rooms created before write-access links)
+  const ensureWriteKey = useCallback(async (): Promise<string | null> => {
+    if (!room) return null;
+    if (room.write_key) return room.write_key;
+
+    const newKey = generateWriteKey();
+    try {
+      const uid = await getOrCreateUserId();
+      await ensureRoomPlayer(room.id, uid, room.room_name, isCreator);
+
+      const { data: latestRow } = await supabase
+        .from("game_rooms")
+        .select("game_state")
+        .eq("id", room.id)
+        .maybeSingle();
+
+      const existingState = ((latestRow?.game_state || {}) as Record<string, any>);
+      const existingKey = typeof existingState.write_key === "string" ? existingState.write_key : null;
+      if (existingKey) {
+        setRoom((prev) => (prev ? { ...prev, write_key: existingKey } : prev));
+        return existingKey;
+      }
+
+      const { error: updateError } = await supabase
+        .from("game_rooms")
+        .update({
+          game_state: {
+            ...existingState,
+            type: "poker_ledger",
+            room_name: room.room_name,
+            session_data: existingState.session_data || room.session_data,
+            write_key: newKey,
+          } as any,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", room.id);
+
+      if (!updateError) {
+        setRoom((prev) => (prev ? { ...prev, write_key: newKey } : prev));
+        return newKey;
+      }
+    } catch (err) {
+      console.error("Failed to ensure write key:", err);
+    }
+    return null;
+  }, [room, isCreator]);
+
+  // Update the session data in the room (host or write-access collaborator)
   const updateRoomSession = useCallback(
     async (session: PokerLedgerSession): Promise<void> => {
       if (!room) return;
 
-      // 1. Send instant Realtime Broadcast to all viewers on the table
+      lastLocalPushTimeRef.current = Date.now();
+
+      // 1. Send instant Realtime Broadcast to all viewers/editors on the table
       if (channelRef.current) {
         try {
           channelRef.current.send({
             type: "broadcast",
             event: "session_sync",
-            payload: session,
+            payload: {
+              session,
+              senderId: tabClientIdRef.current,
+            },
           });
         } catch (bErr) {
           console.warn("Broadcast send warning:", bErr);
@@ -345,8 +437,8 @@ export const usePokerRoom = (): UsePokerRoomReturn => {
       // 2. Persist to Supabase game_rooms table
       try {
         const uid = await getOrCreateUserId();
-        // Ensure host entry in room_players so RLS allows UPDATE
-        await ensureRoomPlayer(room.id, uid, room.room_name, true);
+        // Ensure participant entry in room_players so RLS allows UPDATE
+        await ensureRoomPlayer(room.id, uid, room.room_name, isCreator);
 
         const { error: updateError } = await supabase
           .from("game_rooms")
@@ -355,6 +447,8 @@ export const usePokerRoom = (): UsePokerRoomReturn => {
               type: "poker_ledger",
               room_name: room.room_name,
               session_data: session,
+              ...(room.write_key ? { write_key: room.write_key } : {}),
+              last_editor_id: tabClientIdRef.current,
             } as any,
             updated_at: new Date().toISOString(),
           })
@@ -369,7 +463,7 @@ export const usePokerRoom = (): UsePokerRoomReturn => {
         console.error("Error updating room session:", err);
       }
     },
-    [room]
+    [room, isCreator]
   );
 
   // End the room
@@ -406,6 +500,7 @@ export const usePokerRoom = (): UsePokerRoomReturn => {
     createRoom,
     joinRoom,
     updateRoomSession,
+    ensureWriteKey,
     endRoom,
     leaveRoom,
   };

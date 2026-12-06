@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTheme } from "next-themes";
 import {
@@ -86,6 +86,7 @@ const triggerHaptic = (duration: number = 20) => {
 interface PokerLedgerProps {
   roomMode?: boolean;
   isRoomCreator?: boolean;
+  canEditRoom?: boolean;
   roomSession?: PokerLedgerSession;
   onRoomSessionChange?: (session: PokerLedgerSession) => void;
   roomCode?: string;
@@ -95,6 +96,7 @@ interface PokerLedgerProps {
 const PokerLedger = ({
   roomMode = false,
   isRoomCreator = false,
+  canEditRoom,
   roomSession,
   onRoomSessionChange,
   roomCode,
@@ -103,7 +105,7 @@ const PokerLedger = ({
   const navigate = useNavigate();
   const { theme, setTheme } = useTheme();
 
-  // In room mode: session is driven by roomSession prop (viewers get live updates)
+  // In room mode: session is driven by roomSession prop (all participants get live updates)
   // In offline mode: session is loaded from localStorage
   const [session, setSession] = useState<PokerLedgerSession>(() => {
     if (roomMode && roomSession) return roomSession;
@@ -111,8 +113,14 @@ const PokerLedger = ({
   });
   const [activeTab, setActiveTab] = useState<"banker" | "cashout" | "settlement" | "history">("banker");
 
-  // Whether the user can edit (only creator in room mode, or always in offline mode)
-  const canEdit = roomMode ? isRoomCreator : true;
+  // Whether the user can edit (host or write-access share link in room mode, or always in offline mode)
+  const canEdit = roomMode ? (canEditRoom ?? isRoomCreator) : true;
+
+  // Refs for echo-free two-way Realtime sync in room mode
+  const lastSyncedJsonRef = useRef<string>(
+    roomMode && roomSession ? JSON.stringify(roomSession) : ""
+  );
+  const isApplyingRemoteUpdateRef = useRef<boolean>(false);
 
   // Quick Add Player state
   const [newPlayerName, setNewPlayerName] = useState("");
@@ -161,12 +169,26 @@ const PokerLedger = ({
     });
   }, []);
 
-  // Sync roomSession prop into local state for viewers (when room data updates via Realtime)
+  // Sync roomSession prop into local state for ALL room participants (host, write-access editors, and viewers)
   useEffect(() => {
-    if (roomMode && !isRoomCreator && roomSession) {
-      setSession(roomSession);
+    if (roomMode && roomSession) {
+      const incomingJson = JSON.stringify(roomSession);
+      if (incomingJson !== lastSyncedJsonRef.current) {
+        lastSyncedJsonRef.current = incomingJson;
+        isApplyingRemoteUpdateRef.current = true;
+        setSession(roomSession);
+      }
     }
-  }, [roomMode, isRoomCreator, roomSession]);
+  }, [roomMode, roomSession]);
+
+  // Keep Settings modal inputs aligned when session updates remotely while modal is closed
+  useEffect(() => {
+    if (!isSettingsOpen) {
+      setEditTitle(session.title);
+      setEditChipRateRupees(String(session.chipRateRupees ?? 0.5));
+      setEditDefaultBuyIn(String(session.defaultBuyIn ?? 400));
+    }
+  }, [session.title, session.chipRateRupees, session.defaultBuyIn, isSettingsOpen]);
 
   // Normalize defaultBuyIn if it was 1000
   useEffect(() => {
@@ -175,18 +197,25 @@ const PokerLedger = ({
     }
   }, [session.defaultBuyIn]);
 
-  // Auto-save on change (offline mode: localStorage, room mode: push to Supabase)
+  // Auto-save on change (offline mode: localStorage, room mode: push local edits to Supabase)
   useEffect(() => {
     if (roomMode) {
-      // In room mode, creator pushes changes to Supabase via callback
-      if (isRoomCreator && onRoomSessionChange) {
-        onRoomSessionChange(session);
+      if (isApplyingRemoteUpdateRef.current) {
+        isApplyingRemoteUpdateRef.current = false;
+        return;
+      }
+      if (canEdit && onRoomSessionChange) {
+        const currentJson = JSON.stringify(session);
+        if (currentJson !== lastSyncedJsonRef.current) {
+          lastSyncedJsonRef.current = currentJson;
+          onRoomSessionChange(session);
+        }
       }
       // Don't save to localStorage in room mode
     } else {
       saveCurrentSession(session);
     }
-  }, [session, roomMode, isRoomCreator, onRoomSessionChange]);
+  }, [session, roomMode, canEdit, onRoomSessionChange]);
 
   // Compute settlement
   const settlement = useMemo(() => {
@@ -240,7 +269,11 @@ const PokerLedger = ({
   // Guard: prevents viewers from editing in room mode
   const viewerGuard = (): boolean => {
     if (!canEdit) {
-      toast({ title: "View Only", description: "Only the room host can make changes.", variant: "destructive" });
+      toast({
+        title: "View Only",
+        description: "Only the room host or users with write access can make changes.",
+        variant: "destructive",
+      });
       return true; // blocked
     }
     return false; // not blocked
@@ -470,6 +503,7 @@ const PokerLedger = ({
 
   // Save session to history (local storage + Supabase cloud snapshot)
   const handleSaveToHistory = async () => {
+    if (viewerGuard()) return;
     // 1. Local storage save
     const updated = saveSessionToHistory(session);
     setHistoryList(updated);
@@ -653,6 +687,7 @@ const PokerLedger = ({
 
   // Load from history
   const handleLoadSession = (savedSession: PokerLedgerSession) => {
+    if (viewerGuard()) return;
     setSession(savedSession);
     setActiveTab("settlement");
     toast({ title: "Session Loaded", description: `Loaded "${savedSession.title}".` });
@@ -724,74 +759,76 @@ const PokerLedger = ({
             )}
           </Button>
 
-          {/* Settings Trigger */}
-          <Dialog open={isSettingsOpen} onOpenChange={setIsSettingsOpen}>
-            <DialogTrigger asChild>
-              <Button variant="outline" size="sm" className="gap-1 border-border/60 text-xs h-8 px-2.5">
-                <Settings2 className="w-3.5 h-3.5 text-red-500 dark:text-red-400" />
-                <span className="hidden sm:inline">Settings</span>
-              </Button>
-            </DialogTrigger>
-            <DialogContent className="glass-card border-border/60 max-w-sm w-[92vw] rounded-2xl">
-              <DialogHeader>
-                <DialogTitle className="flex items-center gap-2 text-base">
-                  <Coins className="w-5 h-5 text-red-500 dark:text-red-400" />
-                  Poker Stakes & Chip Settings
-                </DialogTitle>
-              </DialogHeader>
-              <div className="space-y-4 py-2">
-                <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">Session Title</Label>
-                  <Input
-                    value={editTitle}
-                    onChange={(e) => setEditTitle(e.target.value)}
-                    placeholder="e.g. Saturday Home Game"
-                    className="text-sm"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">Rupee Value per Coin (₹)</Label>
-                  <div className="relative">
-                    <span className="absolute left-3 top-2.5 text-muted-foreground text-sm font-semibold">₹</span>
-                    <Input
-                      type="number"
-                      step="0.1"
-                      value={editChipRateRupees}
-                      onChange={(e) => setEditChipRateRupees(e.target.value)}
-                      placeholder="0.5"
-                      className="pl-8 text-sm"
-                    />
-                  </div>
-                  <p className="text-[10px] text-muted-foreground">
-                    Default is ₹0.50 (50 paise per coin). 400 chips = ₹200.
-                  </p>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">Default Starting Buy-In (Chips)</Label>
-                  <div className="relative">
-                    <Coins className="absolute left-3 top-2.5 w-4 h-4 text-muted-foreground" />
-                    <Input
-                      type="number"
-                      value={editDefaultBuyIn}
-                      onChange={(e) => setEditDefaultBuyIn(e.target.value)}
-                      placeholder="400"
-                      className="pl-9 text-sm"
-                    />
-                  </div>
-                  <p className="text-[10px] text-muted-foreground">
-                    Every player will start with this many chips ({formatRupees(Number(editDefaultBuyIn || 400) * Number(editChipRateRupees || 0.5))}).
-                  </p>
-                </div>
-              </div>
-              <DialogFooter>
-                <Button onClick={handleSaveSettings} className="w-full bg-red-600 hover:bg-red-700 text-white text-sm">
-                  Save Changes
+          {/* Settings Trigger (Editors only) */}
+          {canEdit && (
+            <Dialog open={isSettingsOpen} onOpenChange={setIsSettingsOpen}>
+              <DialogTrigger asChild>
+                <Button variant="outline" size="sm" className="gap-1 border-border/60 text-xs h-8 px-2.5">
+                  <Settings2 className="w-3.5 h-3.5 text-red-500 dark:text-red-400" />
+                  <span className="hidden sm:inline">Settings</span>
                 </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
+              </DialogTrigger>
+              <DialogContent className="glass-card border-border/60 max-w-sm w-[92vw] rounded-2xl">
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2 text-base">
+                    <Coins className="w-5 h-5 text-red-500 dark:text-red-400" />
+                    Poker Stakes & Chip Settings
+                  </DialogTitle>
+                </DialogHeader>
+                <div className="space-y-4 py-2">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">Session Title</Label>
+                    <Input
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      placeholder="e.g. Saturday Home Game"
+                      className="text-sm"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">Rupee Value per Coin (₹)</Label>
+                    <div className="relative">
+                      <span className="absolute left-3 top-2.5 text-muted-foreground text-sm font-semibold">₹</span>
+                      <Input
+                        type="number"
+                        step="0.1"
+                        value={editChipRateRupees}
+                        onChange={(e) => setEditChipRateRupees(e.target.value)}
+                        placeholder="0.5"
+                        className="pl-8 text-sm"
+                      />
+                    </div>
+                    <p className="text-[10px] text-muted-foreground">
+                      Default is ₹0.50 (50 paise per coin). 400 chips = ₹200.
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">Default Starting Buy-In (Chips)</Label>
+                    <div className="relative">
+                      <Coins className="absolute left-3 top-2.5 w-4 h-4 text-muted-foreground" />
+                      <Input
+                        type="number"
+                        value={editDefaultBuyIn}
+                        onChange={(e) => setEditDefaultBuyIn(e.target.value)}
+                        placeholder="400"
+                        className="pl-9 text-sm"
+                      />
+                    </div>
+                    <p className="text-[10px] text-muted-foreground">
+                      Every player will start with this many chips ({formatRupees(Number(editDefaultBuyIn || 400) * Number(editChipRateRupees || 0.5))}).
+                    </p>
+                  </div>
+                </div>
+                <DialogFooter>
+                  <Button onClick={handleSaveSettings} className="w-full bg-red-600 hover:bg-red-700 text-white text-sm">
+                    Save Changes
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          )}
 
           <SoundToggle />
         </div>
@@ -980,7 +1017,7 @@ const PokerLedger = ({
             ) : (
               <div className="glass-card rounded-2xl p-3.5 md:p-4 border border-blue-200/50 dark:border-blue-900/40 bg-blue-50/50 dark:bg-blue-950/20 text-center">
                 <p className="text-xs text-blue-700 dark:text-blue-300 font-medium">
-                  👀 Viewing Mode: Table updates in real-time. Only the room host can add players or re-buys.
+                  👀 Viewing Mode: Table updates in real-time. Only users with write access can add players or re-buys.
                 </p>
               </div>
             )}
@@ -1215,7 +1252,7 @@ const PokerLedger = ({
                         <Input
                           type="text"
                           inputMode="decimal"
-                          placeholder={canEdit ? "Final Chips" : "Pending host entry"}
+                          placeholder={canEdit ? "Final Chips" : "Pending entry"}
                           disabled={!canEdit}
                           value={finalVal}
                           onChange={(e) => handleFinalChipsChange(player.id, e.target.value)}
@@ -1447,8 +1484,8 @@ const PokerLedger = ({
             </div>
 
             {/* Bottom Actions for Mobile */}
-            <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-2.5">
-              {canEdit && (
+            {canEdit && (
+              <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-2.5">
                 <Button
                   size="sm"
                   onClick={handleEndGameClick}
@@ -1457,30 +1494,30 @@ const PokerLedger = ({
                   <CheckCircle2 className="w-4 h-4 text-emerald-300" />
                   End Game & Clear Table
                 </Button>
-              )}
 
-              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleSaveToHistory}
-                  className="flex-1 sm:flex-none border-border/60 text-xs gap-1.5 h-10"
-                >
-                  <History className="w-3.5 h-3.5 text-blue-400" />
-                  Save Snapshot
-                </Button>
+                <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleSaveToHistory}
+                    className="flex-1 sm:flex-none border-border/60 text-xs gap-1.5 h-10"
+                  >
+                    <History className="w-3.5 h-3.5 text-blue-400" />
+                    Save Snapshot
+                  </Button>
 
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={handleResetGame}
-                  className="text-xs text-muted-foreground hover:text-destructive h-10 px-3 gap-1"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Clear Table
-                </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={handleResetGame}
+                    className="text-xs text-muted-foreground hover:text-destructive h-10 px-3 gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear Table
+                  </Button>
+                </div>
               </div>
-            </div>
+            )}
           </TabsContent>
 
           {/* ================= TAB 4: HISTORY ================= */}
@@ -1523,25 +1560,27 @@ const PokerLedger = ({
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => handleLoadSession(hist)}
-                          className="text-xs h-8 px-2.5"
-                        >
-                          Load
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          onClick={() => handleDeleteHistory(hist)}
-                          className="h-8 w-8 text-muted-foreground hover:text-destructive"
-                          title="Delete saved game"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </Button>
-                      </div>
+                      {canEdit && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => handleLoadSession(hist)}
+                            className="text-xs h-8 px-2.5"
+                          >
+                            Load
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            onClick={() => handleDeleteHistory(hist)}
+                            className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                            title="Delete saved game"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

@@ -601,8 +601,18 @@ export const saveSnapshotToCloud = async (
       roomCode: code || session.roomCode,
     };
 
-    // If game has a room code, update that room in game_rooms
+    // If game has a room code, update that room in game_rooms (preserving write_key if set)
     if (code) {
+      let existingWriteKey: string | undefined;
+      try {
+        const { data: existingRoom } = await supabase
+          .from("game_rooms")
+          .select("game_state")
+          .eq("room_code", code)
+          .maybeSingle();
+        existingWriteKey = (existingRoom?.game_state as any)?.write_key;
+      } catch {}
+
       const { error } = await supabase
         .from("game_rooms")
         .update({
@@ -613,6 +623,7 @@ export const saveSnapshotToCloud = async (
             room_name: session.title,
             session_data: sessionToSave,
             is_snapshot: true,
+            ...(existingWriteKey ? { write_key: existingWriteKey } : {}),
           } as any,
           updated_at: new Date().toISOString(),
         })

@@ -121,12 +121,29 @@ const PokerLedgerEntry = () => {
   };
 
   const handleJoinRoom = async () => {
-    const code = joinCode.trim().toUpperCase();
-    if (!code) {
-      toast({ title: "Room code required", variant: "destructive" });
+    const raw = joinCode.trim();
+    if (!raw) {
+      toast({ title: "Room code or link required", variant: "destructive" });
       return;
     }
 
+    // If the user pasted a full shared URL (read-only or write-access), preserve query params
+    const urlMatch = raw.match(/\/poker\/ledger\/room\/([A-Za-z0-9_-]+)(\?[^\s]*)?/i);
+    if (urlMatch) {
+      const parsedCode = urlMatch[1].toUpperCase();
+      const parsedSearch = urlMatch[2] || "";
+      const success = await joinRoom(parsedCode);
+      if (success) {
+        setIsJoinOpen(false);
+        setJoinCode("");
+        navigate(`/poker/ledger/room/${parsedCode}${parsedSearch}`);
+      } else {
+        toast({ title: "Room not found", description: "Check the link and try again.", variant: "destructive" });
+      }
+      return;
+    }
+
+    const code = raw.toUpperCase();
     const success = await joinRoom(code);
     if (success) {
       setIsJoinOpen(false);
@@ -447,19 +464,27 @@ const PokerLedgerEntry = () => {
           <div className="space-y-4 py-2">
             <div className="space-y-2">
               <Label htmlFor="join-code" className="text-sm font-medium">
-                Room Code
+                Room Code or Share Link
               </Label>
               <Input
                 id="join-code"
-                placeholder="e.g. PKR-A3F7K"
+                placeholder="e.g. PK8F2M or paste shared link"
                 value={joinCode}
-                onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setJoinCode(val.includes("/") || val.includes("?") ? val : val.toUpperCase());
+                }}
                 onKeyDown={(e) => e.key === "Enter" && handleJoinRoom()}
-                className="h-11 font-mono text-center text-lg tracking-widest uppercase"
+                className={cn(
+                  "h-11 font-mono text-center",
+                  joinCode.includes("/") || joinCode.includes("?")
+                    ? "text-xs tracking-normal"
+                    : "text-lg tracking-widest uppercase"
+                )}
                 autoFocus
               />
               <p className="text-[11px] text-muted-foreground">
-                Ask the room host for the code, or open the shared link.
+                Enter the room code or paste a Read-Only / Write-Access share link.
               </p>
             </div>
           </div>
