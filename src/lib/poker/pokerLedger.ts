@@ -292,67 +292,45 @@ export const calculateSettlement = (
   };
 };
 
-/**
- * Format settlement results into a clean, copyable WhatsApp / Telegram / UPI settlement text.
- */
+/** Format the settlement as a compact, copyable payer-by-payer receipt. */
 export const formatSettlementReceipt = (
   session: PokerLedgerSession,
   settlement: SettlementResult
 ): string => {
-  const { title, chipRateRupees } = session;
-  const dateStr = new Date(session.updatedAt || session.createdAt).toLocaleDateString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
+  const groupedTransactions = new Map<
+    string,
+    { payerName: string; transactions: SettlementTransaction[] }
+  >();
+
+  settlement.transactions.forEach((transaction) => {
+    const payerGroup = groupedTransactions.get(transaction.fromPlayerId);
+    if (payerGroup) {
+      payerGroup.transactions.push(transaction);
+    } else {
+      groupedTransactions.set(transaction.fromPlayerId, {
+        payerName: transaction.fromPlayerName,
+        transactions: [transaction],
+      });
+    }
   });
 
-  const lines: string[] = [];
-  lines.push(`🎰 *${title.toUpperCase()}* ♠️`);
-  lines.push(`📅 ${dateStr}`);
-  lines.push(`🪙 Rate: 1 chip = ₹${chipRateRupees} | Default Buy-in: ${session.defaultBuyIn} chips`);
-  lines.push(`💰 Total Pot: ${settlement.totalBuyIns.toLocaleString()} chips (${formatRupees(settlement.totalBuyInsRupees)})`);
-  lines.push(`━━━━━━━━━━━━━━━━━━━━━━`);
+  const lines = [`*${session.title}*`];
+  if (groupedTransactions.size === 0) {
+    lines.push("No payments required.");
+    return lines.join("\n");
+  }
 
-  lines.push(`🏆 *FINAL STANDINGS & NET (RUPEES):*`);
-  settlement.players.forEach((p, idx) => {
-    const rank = idx + 1;
-    let badge = "";
-    if (p.isShark) badge = " 🦈 Shark";
-    else if (p.isWhale) badge = " 🐳 Sponsor";
-    else if (p.isEven) badge = " ⚖️ Even";
+  Array.from(groupedTransactions.values()).forEach((payerGroup, payerIndex) => {
+    const payerLabel = `${payerIndex + 1}. ${payerGroup.payerName}`;
 
-    const netRupeeStr = formatRupees(p.netRupees, { includeSign: true });
-    const netChipsStr = formatChips(p.netChips, { includeSign: true });
-
-    lines.push(
-      `${rank}. *${p.name}*: ${netRupeeStr} (${netChipsStr})${badge}\n   └ In: ${p.totalBuyIn} chips | Out: ${formatChips(p.finalChips)}`
-    );
-  });
-
-  lines.push(`━━━━━━━━━━━━━━━━━━━━━━`);
-  lines.push(`💸 *WHO PAYS WHOM (SETTLE VIA UPI / CASH):*`);
-
-  if (settlement.transactions.length === 0) {
-    lines.push(`All players broke even or settled! No transactions needed.`);
-  } else {
-    settlement.transactions.forEach((tx) => {
-      const check = tx.isCompleted ? "✅ [PAID]" : "⏳ [PENDING]";
-      lines.push(`${check} *${tx.fromPlayerName}* ➡️ pays *${tx.toPlayerName}*: *${formatRupees(tx.rupeeAmount)}* (${formatChips(tx.chipAmount)})`);
+    payerGroup.transactions.forEach((transaction, transactionIndex) => {
+      const arrowPrefix = transactionIndex === 0
+        ? `${payerLabel} ->`
+        : `${" ".repeat(payerLabel.length + 1)}->`;
+      const amount = formatRupees(transaction.rupeeAmount).replace(/^₹/, "Rs ");
+      lines.push(`${arrowPrefix} ${amount} to ${transaction.toPlayerName}`);
     });
-  }
-
-  if (!settlement.isBalanced) {
-    lines.push(`━━━━━━━━━━━━━━━━━━━━━━`);
-    lines.push(
-      `⚠️ Note: Pot discrepancy of ${formatChips(Math.abs(settlement.discrepancy))} (${formatRupees(Math.abs(settlement.discrepancyRupees))}) (${
-        settlement.discrepancy > 0 ? "Surplus chips" : "Missing chips"
-      })`
-    );
-  }
-
-  lines.push(`━━━━━━━━━━━━━━━━━━━━━━`);
-  lines.push(`⚡ Coup Champs Poker Ledger`);
+  });
 
   return lines.join("\n");
 };
