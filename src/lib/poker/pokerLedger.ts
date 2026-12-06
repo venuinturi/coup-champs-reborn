@@ -314,12 +314,12 @@ export const formatSettlementReceipt = (
     }
   });
 
-  const lines = [`*${session.title}*`];
+  const heading = `*${session.title}*`;
   if (groupedTransactions.size === 0) {
-    lines.push("No payments required.");
-    return lines.join("\n");
+    return `${heading}\nNo payments required.`;
   }
 
+  const transferLines: string[] = [];
   Array.from(groupedTransactions.values()).forEach((payerGroup, payerIndex) => {
     const payerLabel = `${payerIndex + 1}. ${payerGroup.payerName}`;
 
@@ -328,11 +328,11 @@ export const formatSettlementReceipt = (
         ? `${payerLabel} ->`
         : `${" ".repeat(payerLabel.length + 1)}->`;
       const amount = formatRupees(transaction.rupeeAmount).replace(/^₹/, "Rs ");
-      lines.push(`${arrowPrefix} ${amount} to ${transaction.toPlayerName}`);
+      transferLines.push(`${arrowPrefix} ${amount} to ${transaction.toPlayerName}`);
     });
   });
 
-  return lines.join("\n");
+  return [heading, "```", ...transferLines, "```"].join("\n");
 };
 
 // Storage keys - bumped to v4 to ensure clean slate with zero past/default players
