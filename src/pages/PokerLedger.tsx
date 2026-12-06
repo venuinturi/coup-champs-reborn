@@ -1216,20 +1216,43 @@ const PokerLedger = ({
                       <AlertTriangle className="w-5 h-5" />
                     </div>
                   )}
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <h4 className="font-bold text-sm">
                       {settlement.isBalanced ? "Table is Balanced! (0 Discrepancy)" : "Chip Discrepancy Detected"}
                     </h4>
-                    <p className="text-xs opacity-90 leading-relaxed">
-                      Pot: <span className="font-semibold">{settlement.totalBuyIns.toLocaleString()} chips</span> ({formatRupees(settlement.totalBuyInsRupees)}) | Stacks: <span className="font-semibold">{settlement.totalCashOut.toLocaleString()} chips</span> ({formatRupees(settlement.totalCashOutRupees)})
+                    <div className="mt-1 space-y-1 text-sm leading-relaxed">
+                      <p>
+                        Pot: <span className="font-semibold">{settlement.totalBuyIns.toLocaleString()} chips</span> ({formatRupees(settlement.totalBuyInsRupees)})
+                      </p>
+                      <p>
+                        Stacks: <span className="font-semibold">{settlement.totalCashOut.toLocaleString()} chips</span> ({formatRupees(settlement.totalCashOutRupees)})
+                      </p>
                       {!settlement.isBalanced && (
-                        <span>
-                          {" "}
-                          ({settlement.discrepancy > 0 ? "+" : ""}
-                          {settlement.discrepancy} chips / {formatRupees(settlement.discrepancyRupees, { includeSign: true })} {settlement.discrepancy > 0 ? "surplus" : "missing"})
-                        </span>
+                        <div className="space-y-1 pt-0.5">
+                          <p className="font-semibold">
+                            Difference: {settlement.discrepancy > 0 ? "+" : ""}{settlement.discrepancy.toLocaleString()} chips ({formatRupees(settlement.discrepancyRupees, { includeSign: true })}) — {settlement.discrepancy > 0 ? "surplus" : "missing"}
+                          </p>
+                          <div>
+                            <p className="font-bold">
+                              {settlement.discrepancy > 0 ? "Case 1: Unrecorded Buy-in" : "Case 2: Missing Chips in Hand"}
+                            </p>
+                            <p className="opacity-90">
+                              {settlement.discrepancy > 0 ? (
+                                <>
+                                  <span className="block">Extra chips may have been taken</span>
+                                  <span className="block">from the bank without a recorded buy-in.</span>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="block">All buy-ins were recorded, but chips may be</span>
+                                  <span className="block">missing due to miscounting or being set aside.</span>
+                                </>
+                              )}
+                            </p>
+                          </div>
+                        </div>
                       )}
-                    </p>
+                    </div>
                   </div>
                 </div>
 
