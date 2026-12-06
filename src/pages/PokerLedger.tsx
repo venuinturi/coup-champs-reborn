@@ -157,6 +157,15 @@ const PokerLedger = ({
     avatarPreset: string;
   } | null>(null);
 
+  // Delete Player confirmation modal state
+  const [deletingPlayer, setDeletingPlayer] = useState<{
+    id: string;
+    name: string;
+    avatarPreset: string;
+    totalChips: number;
+    entryCount: number;
+  } | null>(null);
+
   // History list
   const [historyList, setHistoryList] = useState<PokerLedgerSession[]>(loadSessionHistory);
 
@@ -336,6 +345,35 @@ const PokerLedger = ({
     setEditingPlayer(null);
     sounds.notification();
     triggerHaptic(20);
+  };
+
+  // Delete player and their complete buy-in, cash-out, and settlement history for this game
+  const handleConfirmDeletePlayer = () => {
+    if (viewerGuard()) return;
+    if (!deletingPlayer) return;
+
+    const targetId = deletingPlayer.id;
+    const targetName = deletingPlayer.name;
+
+    setSession((prev) => ({
+      ...prev,
+      players: prev.players.filter((p) => p.id !== targetId),
+      completedTransactionIds: prev.completedTransactionIds.filter(
+        (txId) => !txId.includes(`_${targetId}_`)
+      ),
+    }));
+
+    if (rebuyPlayerId === targetId) setRebuyPlayerId(null);
+    if (editingPlayer?.id === targetId) setEditingPlayer(null);
+    if (editingLogItem?.playerId === targetId) setEditingLogItem(null);
+
+    setDeletingPlayer(null);
+    sounds.notification();
+    triggerHaptic(25);
+    toast({
+      title: "Player Deleted",
+      description: `${targetName} and their complete history for this game have been removed.`,
+    });
   };
 
   // Quick 1x Re-buy (default 400 chips)
@@ -632,7 +670,7 @@ const PokerLedger = ({
     if (isInitial) {
       toast({
         title: "Cannot delete initial buy-in",
-        description: "Initial buy-in cannot be deleted. You can edit the player's name or correct the buy-in amount with the Edit button.",
+        description: "To remove this player and all their history from the game, use the Delete icon on their player card.",
         variant: "destructive",
       });
       return;
@@ -1113,6 +1151,25 @@ const PokerLedger = ({
                               title="Edit Player Name or Avatar"
                             >
                               <Pencil className="w-3.5 h-3.5" />
+                            </Button>
+
+                            {/* Delete Player */}
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              onClick={() =>
+                                setDeletingPlayer({
+                                  id: player.id,
+                                  name: player.name,
+                                  avatarPreset: player.avatarPreset,
+                                  totalChips: totalPlayerChips,
+                                  entryCount: player.buyIns.length,
+                                })
+                              }
+                              className="h-9 w-9 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-xl"
+                              title="Delete Player & Game History"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
                             </Button>
                           </div>
                         )}
@@ -1966,6 +2023,54 @@ const PokerLedger = ({
               className="flex-1 bg-red-600 hover:bg-red-700 text-white font-semibold text-xs h-10"
             >
               Save Changes
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Player Confirmation Modal */}
+      <Dialog open={!!deletingPlayer} onOpenChange={(open) => !open && setDeletingPlayer(null)}>
+        <DialogContent className="glass-card border-border/60 max-w-sm w-[92vw] rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base flex items-center gap-2 text-destructive">
+              <Trash2 className="w-4 h-4" />
+              Delete Player?
+            </DialogTitle>
+          </DialogHeader>
+          {deletingPlayer && (
+            <div className="space-y-3 py-2">
+              <div className="p-3 rounded-xl bg-muted/40 border border-border/50 flex items-center gap-3">
+                <PlayerAvatar preset={deletingPlayer.avatarPreset} size="md" />
+                <div className="min-w-0">
+                  <p className="font-bold text-sm text-foreground truncate">{deletingPlayer.name}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {deletingPlayer.entryCount} {deletingPlayer.entryCount === 1 ? "buy-in" : "buy-in/re-buy entries"} •{" "}
+                    {deletingPlayer.totalChips.toLocaleString()} chips (
+                    {formatRupees(deletingPlayer.totalChips * (session.chipRateRupees ?? 0.5))})
+                  </p>
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                This will permanently remove <strong className="text-foreground">{deletingPlayer.name}</strong> from this
+                table and delete their complete buy-in, re-buy, cash-out, and settlement history for this game.
+              </p>
+            </div>
+          )}
+          <DialogFooter className="flex flex-row gap-2">
+            <Button
+              variant="ghost"
+              onClick={() => setDeletingPlayer(null)}
+              className="flex-1 text-xs h-10"
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={handleConfirmDeletePlayer}
+              className="flex-1 font-semibold text-xs h-10 gap-1.5"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete Player
             </Button>
           </DialogFooter>
         </DialogContent>
